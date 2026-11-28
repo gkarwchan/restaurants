@@ -88,14 +88,7 @@ body {
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35);
 }
-.dot.has-place-info::after {
-  content: "i"; position: absolute; top: -6px; right: -7px; z-index: 1;
-  width: 9px; height: 9px; border: 1px solid #fff; border-radius: 50%;
-  background: #1a73e8; color: #fff; font: bold 7px/8px Arial, sans-serif;
-  text-align: center; box-shadow: 0 0 0 1px rgba(0,0,0,.35);
-}
 .legend .dot { width: 10px; height: 10px; border-width: 1px; }
-.legend .places-legend-dot { background: #80868b; }
 
 .panel {
   width: 420px; max-width: 100%; overflow-y: auto; position: relative;

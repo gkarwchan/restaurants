@@ -118,8 +118,7 @@ window.initMap = async function () {
     if (!Number.isFinite(f.lat) || !Number.isFinite(f.lng)) return null;
     const dot = dotTemplate.cloneNode();
     dot.style.background = STATUS[f.status].color;
-    if (f.hasPlaceInfo) dot.classList.add("has-place-info");
-    const title = f.hasPlaceInfo ? `${f.name} — Google Places details available` : f.name;
+    const title = f.name;
     const m = new AdvancedMarkerElement({ position: { lat: f.lat, lng: f.lng }, content: dot, title });
     m.addListener("click", () => openFacility(f, m));
     m.facility = f;
@@ -181,8 +180,7 @@ function buildControls() {
     if (e.key === "Escape" && !$("place-dialog").open) closePanel();
   });
   $("legend").innerHTML = Object.values(STATUS).map((s) =>
-    `<div><span class="dot" style="background:${s.color}"></span>${esc(s.label)}</div>`).join("")
-    + '<div><span class="dot places-legend-dot has-place-info"></span>Google Places details available</div>';
+    `<div><span class="dot" style="background:${s.color}"></span>${esc(s.label)}</div>`).join("");
 }
 
 function matches(f) {
