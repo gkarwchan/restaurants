@@ -139,6 +139,24 @@ GOOGLE_MAPS_BROWSER_KEY=... GOOGLE_GEOCODING_API_KEY=... ../.venv/bin/uvicorn ap
 # open http://localhost:8000
 ```
 
+The web app writes structured JSON logs to its server console. To export server logs
+and selected browser events to Seq over OTLP/HTTP, set the Seq endpoint and ingestion
+API key before starting the app:
+
+```sh
+export SEQ_API_KEY=...
+# Optional overrides; run-web.sh defaults to local Seq and restaurants-web.
+# export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://localhost:5341/ingest/otlp/v1/logs
+# export OTEL_SERVICE_NAME=restaurants-web
+./run-web.sh
+```
+
+When `SEQ_API_KEY` is set, `run-web.sh` configures the OTLP header and defaults to
+local Seq. Set `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` to use a remote Seq server; you can
+also set `OTEL_EXPORTER_OTLP_HEADERS` directly. The app forwards browser-side Places
+events through `/api/client-logs`; Seq credentials stay server-side. Without an OTLP
+endpoint, structured logs remain available in the server console.
+
 The Google geocoder selects addresses with no geocode row first, then the oldest stale
 Google results, up to 9,900 locally tracked request attempts in any rolling 31-day window.
 Retries count toward that limit. Run timestamps, selected addresses, requests, and outcomes

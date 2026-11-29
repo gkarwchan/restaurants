@@ -2,10 +2,14 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import urllib.error
 from email.message import Message
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogExporter, SimpleLogRecordProcessor
 from web import app as web_app
 
 
@@ -96,6 +100,78 @@ class WebPlacesTests(unittest.TestCase):
         self.assertEqual(result.body, image)
         self.assertEqual(result.media_type, "image/jpeg")
         self.assertIn("maxWidthPx=1000", request.call_args.args[0].full_url)
+
+    def test_google_error_message_is_returned_for_places_failures(self):
+        error = urllib.error.HTTPError(
+            "https://places.googleapis.com/v1/places/place-123",
+            403,
+            "Forbidden",
+            Message(),
+            BytesIO(b'{"error":{"message":"Places API (New) is disabled"}}'),
+        )
+        with (
+            patch.object(web_app, "PLACES_KEY", "test-key"),
+            patch("web.app.urllib.request.urlopen", side_effect=error),
+        ):
+            with self.assertLogs("web.app", level="ERROR") as logs:
+                with self.assertRaises(web_app.HTTPException) as raised:
+                    web_app.places_request("https://places.googleapis.com/v1/places/place-123")
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(
+            raised.exception.detail,
+            "Google Places returned HTTP 403: Places API (New) is disabled",
+        )
+        self.assertIn("Google Places request failed", logs.output[0])
+        self.assertNotIn("test-key", logs.output[0])
+
+    def test_browser_client_logs_are_forwarded_to_structured_server_logger(self):
+        entry = web_app.ClientLog(
+            event="places_details_failed",
+            facility_id="f1",
+            status=502,
+            message="Google Places returned HTTP 403",
+        )
+        with patch.object(web_app.logger, "info") as log_info:
+            response = web_app.client_log(entry)
+
+        self.assertEqual(response.status_code, 204)
+        log_info.assert_called_once_with(
+            "Browser client event",
+            client_event="places_details_failed",
+            facility_id="f1",
+            client_status=502,
+            client_message="Google Places returned HTTP 403",
+        )
+
+    def test_otel_processor_exports_event_fields_as_attributes(self):
+        exporter = InMemoryLogExporter()
+        provider = LoggerProvider()
+        provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+        processor = web_app.otel_log_processor(provider.get_logger("test"))
+
+        processor(None, "error", {
+            "event": "Browser client event",
+            "level": "error",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "client_event": "places_details_failed",
+            "facility_id": "f1",
+            "client_status": 502,
+        })
+        provider.force_flush()
+
+        record = exporter.get_finished_logs()[0].log_record
+        self.assertEqual(record.body, "Browser client event")
+        self.assertEqual(record.event_name, "Browser client event")
+        self.assertEqual(
+            dict(record.attributes),
+            {
+                "client_event": "places_details_failed",
+                "facility_id": "f1",
+                "client_status": 502,
+            },
+        )
+        provider.shutdown()
 
     def test_facility_response_includes_saved_place_id(self):
         with patch.object(web_app, "DB_PATH", str(self.db_path)):

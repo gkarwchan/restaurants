@@ -34,6 +34,14 @@ if [[ -z "${GOOGLE_MAPS_BROWSER_KEY:-}" ]]; then
   echo "Warning: GOOGLE_MAPS_BROWSER_KEY is unset; the map will show a setup notice." >&2
 fi
 
+export OTEL_SERVICE_NAME="${OTEL_SERVICE_NAME:-restaurants-web}"
+if [[ -n "${SEQ_API_KEY:-}" ]]; then
+  if [[ -z "${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}" && -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
+    export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT="http://localhost:5341/ingest/otlp/v1/logs"
+  fi
+  export OTEL_EXPORTER_OTLP_HEADERS="${OTEL_EXPORTER_OTLP_HEADERS:-X-Seq-ApiKey=${SEQ_API_KEY}}"
+fi
+
 export AHS_DB="$DB_PATH"
 cd "$ROOT_DIR/web"
 exec "$UVICORN" app:app --reload --host 127.0.0.1 --port "${PORT:-8000}"

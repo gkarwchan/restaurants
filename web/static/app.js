@@ -227,17 +227,52 @@ async function openPlaceInfo(facilityId) {
   const requestId = ++placeRequestId;
   body.innerHTML = '<h2 id="place-dialog-title">Google Places</h2><div class="meta">Loading details…</div>';
   dialog.showModal();
+  let status = null;
   try {
     const response = await fetch(`/api/facilities/${encodeURIComponent(facilityId)}/place`);
+    status = response.status;
     const place = await response.json();
     if (requestId !== placeRequestId || !dialog.open) return;
     if (!response.ok) throw new Error(place.detail || "Could not load Google Places details.");
     body.innerHTML = renderPlace(place);
+    console.info("Google Places details loaded", { facilityId, status });
+    reportClientLog("places_details_loaded", facilityId, status);
+    const photo = body.querySelector(".place-photo");
+    if (photo) {
+      photo.addEventListener("error", () => {
+        console.error("Google Places photo failed to load", { facilityId });
+        reportClientLog("places_photo_failed", facilityId);
+      });
+    }
   } catch (error) {
+    if (requestId !== placeRequestId || !dialog.open) return;
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("Google Places details request failed", {
+      facilityId,
+      status,
+      error: message,
+    });
+    reportClientLog("places_details_failed", facilityId, status, message);
     if (requestId === placeRequestId && dialog.open) {
-      body.innerHTML = `<h2 id="place-dialog-title">Google Places</h2><p class="empty">${esc(error.message)}</p>`;
+      body.innerHTML = `<h2 id="place-dialog-title">Google Places</h2><p class="empty">${esc(message)}</p>`;
     }
   }
+}
+
+function reportClientLog(event, facilityId, status = null, message = null) {
+  void fetch("/api/client-logs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      event,
+      facility_id: facilityId,
+      status,
+      message: message ? message.slice(0, 500) : null,
+    }),
+    keepalive: true,
+  }).catch((error) => {
+    console.warn("Could not forward browser log to the app server", error);
+  });
 }
 
 function closePanel() {

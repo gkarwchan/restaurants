@@ -8,17 +8,27 @@ Run:
   uvicorn app:app --reload --port 8000
 """
 import json
+import logging
 import os
 import sqlite3
+from contextlib import asynccontextmanager
+from typing import Literal, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import structlog
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+from opentelemetry import _logs
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.sdk.resources import Resource
+from pydantic import BaseModel, Field
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("AHS_DB", str(HERE.parent / "ahs.db"))
@@ -27,9 +37,115 @@ MAP_ID = os.environ.get("GOOGLE_MAPS_MAP_ID", "DEMO_MAP_ID")  # DEMO_MAP_ID is f
 PLACES_KEY = os.environ.get("GOOGLE_GEOCODING_API_KEY", "")
 PLACES_BASE_URL = "https://places.googleapis.com/v1"
 
-app = FastAPI(title="AHS Inspections Map")
+
+def otel_log_processor(otel_logger):
+    severity_numbers = {
+        "debug": _logs.SeverityNumber.DEBUG,
+        "info": _logs.SeverityNumber.INFO,
+        "warning": _logs.SeverityNumber.WARN,
+        "error": _logs.SeverityNumber.ERROR,
+        "critical": _logs.SeverityNumber.FATAL,
+    }
+
+    def emit(_logger, method_name, event_dict):
+        if otel_logger:
+            event = str(event_dict.get("event", method_name))
+            level = method_name.lower()
+            excluded = {"event", "level", "timestamp"}
+            attributes = {
+                key: value for key, value in event_dict.items()
+                if key not in excluded and value is not None
+            }
+            otel_logger.emit(
+                body=event,
+                attributes=attributes,
+                severity_text=level.upper(),
+                severity_number=severity_numbers.get(
+                    level, _logs.SeverityNumber.INFO
+                ),
+                event_name=event,
+            )
+        return event_dict
+
+    return emit
+
+
+def configure_logging():
+    otel_provider = None
+    otel_logger = None
+    if (os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+            or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")):
+        otel_provider = LoggerProvider(
+            resource=Resource.create({
+                "service.name": os.environ.get("OTEL_SERVICE_NAME", "restaurants-web")
+            })
+        )
+        otel_provider.add_log_record_processor(
+            BatchLogRecordProcessor(OTLPLogExporter())
+        )
+        otel_logger = otel_provider.get_logger("restaurants-web")
+
+    structlog.configure(
+        processors=[
+            structlog.stdlib.filter_by_level,
+            structlog.stdlib.PositionalArgumentsFormatter(),
+            structlog.stdlib.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso", utc=True),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            otel_log_processor(otel_logger),
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        wrapper_class=structlog.stdlib.BoundLogger,
+        cache_logger_on_first_use=True,
+    )
+
+    formatter = structlog.stdlib.ProcessorFormatter(
+        foreign_pre_chain=[
+            structlog.stdlib.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso", utc=True),
+        ],
+        processors=[
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            structlog.processors.JSONRenderer(),
+        ],
+    )
+    app_logger = logging.getLogger(__name__)
+    app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False
+
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    app_logger.addHandler(console_handler)
+
+    return structlog.get_logger(__name__), otel_provider
+
+
+logger, otel_provider = configure_logging()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    yield
+    if otel_provider:
+        otel_provider.shutdown()
+
+
+app = FastAPI(title="AHS Inspections Map", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+class ClientLog(BaseModel):
+    event: Literal[
+        "places_details_loaded",
+        "places_details_failed",
+        "places_photo_failed",
+    ]
+    facility_id: str = Field(min_length=1, max_length=128)
+    status: Optional[int] = Field(default=None, ge=100, le=599)
+    message: Optional[str] = Field(default=None, max_length=500)
 
 
 def connect():
@@ -59,15 +175,40 @@ def place_id_for_facility(con, facility_id):
 
 def places_request(url, field_mask=None):
     if not PLACES_KEY:
+        logger.error(
+            "Google Places request skipped",
+            reason="server_api_key_not_configured",
+        )
         raise HTTPException(503, "Google Places is not configured on this server")
     headers = {"X-Goog-Api-Key": PLACES_KEY}
     if field_mask:
         headers["X-Goog-FieldMask"] = field_mask
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as response:
-            return response.read(), response.headers.get_content_type()
-    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
-        raise HTTPException(502, "Google Places request failed") from exc
+            result = response.read(), response.headers.get_content_type()
+            logger.info("Google Places request succeeded", service="places.googleapis.com")
+            return result
+    except urllib.error.HTTPError as exc:
+        message = None
+        try:
+            error = json.loads(exc.read()).get("error", {})
+            message = error.get("message") if isinstance(error, dict) else None
+        except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, OSError):
+            pass
+        detail = f"Google Places returned HTTP {exc.code}"
+        if isinstance(message, str) and message:
+            detail += f": {message}"
+        logger.error(
+            "Google Places request failed",
+            status_code=exc.code,
+            google_message=message,
+        )
+        raise HTTPException(502, detail) from exc
+    except urllib.error.URLError as exc:
+        logger.error("Could not reach Google Places", reason=str(exc.reason))
+        raise HTTPException(
+            502, "Could not reach Google Places; check server network connectivity"
+        ) from exc
 
 
 @app.get("/")
@@ -79,6 +220,18 @@ def index():
 def config():
     cfg = {"mapsKey": MAPS_KEY, "mapId": MAP_ID}
     return Response(f"window.APP_CONFIG = {json.dumps(cfg)};", media_type="application/javascript")
+
+
+@app.post("/api/client-logs", status_code=204)
+def client_log(entry: ClientLog):
+    logger.info(
+        "Browser client event",
+        client_event=entry.event,
+        facility_id=entry.facility_id,
+        client_status=entry.status,
+        client_message=entry.message,
+    )
+    return Response(status_code=204)
 
 
 # Fields for /api/facilities, sent as compact arrays (25k facilities).
