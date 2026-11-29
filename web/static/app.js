@@ -237,12 +237,26 @@ async function openPlaceInfo(facilityId) {
     body.innerHTML = renderPlace(place);
     console.info("Google Places details loaded", { facilityId, status });
     reportClientLog("places_details_loaded", facilityId, status);
+    const photoFrame = body.querySelector(".place-photo-frame");
     const photo = body.querySelector(".place-photo");
-    if (photo) {
-      photo.addEventListener("error", () => {
+    if (photo && photoFrame) {
+      const onLoad = () => {
+        photoFrame.classList.add("is-loaded");
+        photoFrame.setAttribute("aria-busy", "false");
+      };
+      const onError = () => {
+        photoFrame.classList.add("has-error");
+        photoFrame.setAttribute("aria-busy", "false");
+        photoFrame.querySelector(".place-photo-placeholder").textContent = "Photo unavailable";
         console.error("Google Places photo failed to load", { facilityId });
         reportClientLog("places_photo_failed", facilityId);
-      });
+      };
+      photo.addEventListener("load", onLoad, { once: true });
+      photo.addEventListener("error", onError, { once: true });
+      if (photo.complete) {
+        if (photo.naturalWidth > 0) onLoad();
+        else onError();
+      }
     }
   } catch (error) {
     if (requestId !== placeRequestId || !dialog.open) return;
@@ -332,7 +346,10 @@ function renderPlace(place) {
       ? `<a href="${esc(attribution.uri)}" target="_blank" rel="noopener">${esc(attribution.displayName)}</a>`
       : esc(attribution.displayName)).filter(Boolean).join(", ");
   const photo = place.photo_url
-    ? `<img class="place-photo" src="${esc(place.photo_url)}" alt="Photo of ${esc(name)}">
+    ? `<div class="place-photo-frame" aria-busy="true">
+         <div class="place-photo-placeholder" role="status">Loading photo…</div>
+         <img class="place-photo" src="${esc(place.photo_url)}" alt="Photo of ${esc(name)}">
+       </div>
        ${photoAttributions ? `<div class="photo-attribution">Photo: ${photoAttributions}</div>` : ""}`
     : "";
   const types = (place.types || []).map((type) => esc(type.replaceAll("_", " "))).join(", ");

@@ -3,29 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ -z "${GOOGLE_MAPS_BROWSER_KEY:-}" && -f "${HOME}/.zshrc" ]]; then
-  if ! command -v zsh >/dev/null 2>&1; then
-    echo "zsh is required to load GOOGLE_MAPS_BROWSER_KEY from ~/.zshrc." >&2
-    exit 1
-  fi
-
-  exec zsh -c '
-    source "$HOME/.zshrc"
-    if [[ -z "${GOOGLE_MAPS_BROWSER_KEY:-}" ]]; then
-      print -u2 "GOOGLE_MAPS_BROWSER_KEY was not set by ~/.zshrc."
-      exit 1
-    fi
-    export GOOGLE_MAPS_BROWSER_KEY
-    exec bash "$0"
-  ' "$ROOT_DIR/deploy-web.sh"
-fi
-
 SERVICE="${SERVICE:-ahs-map}"
 REGION="${REGION:-northamerica-northeast2}"
-PROJECT="${PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
-if [[ "$PROJECT" == "(unset)" ]]; then
-  PROJECT=""
-fi
+PROJECT="${RESTAURANT_PROJECT_ID:-}"
 
 if ! command -v gcloud >/dev/null 2>&1; then
   echo "gcloud CLI is required to deploy the web app." >&2
@@ -37,13 +17,8 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ -z "${GOOGLE_MAPS_BROWSER_KEY:-}" ]]; then
-  echo "Set GOOGLE_MAPS_BROWSER_KEY before deploying." >&2
-  exit 1
-fi
-
 if [[ -z "$PROJECT" ]]; then
-  echo "Set PROJECT or configure a default project with 'gcloud config set project'." >&2
+  echo "Set RESTAURANT_PROJECT_ID in the environment or ~/.zshrc." >&2
   exit 1
 fi
 
@@ -82,20 +57,58 @@ with sqlite3.connect(sys.argv[1]) as source, sqlite3.connect(sys.argv[2]) as tar
     source.backup(target)
 PY
 
-ENV_VARS="GOOGLE_MAPS_BROWSER_KEY=${GOOGLE_MAPS_BROWSER_KEY}"
-if [[ -n "${GOOGLE_MAPS_MAP_ID:-}" ]]; then
-  ENV_VARS+=",GOOGLE_MAPS_MAP_ID=${GOOGLE_MAPS_MAP_ID}"
-fi
-if [[ -n "${GOOGLE_GEOCODING_API_KEY:-}" ]]; then
-  ENV_VARS+=",GOOGLE_GEOCODING_API_KEY=${GOOGLE_GEOCODING_API_KEY}"
+gcloud config set project "$PROJECT" --quiet
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
+  secretmanager.googleapis.com iam.googleapis.com \
+  --project "$PROJECT"
+
+RUNTIME_SERVICE_ACCOUNT_NAME="ahs-map-runtime"
+RUNTIME_SERVICE_ACCOUNT="${RUNTIME_SERVICE_ACCOUNT_NAME}@${PROJECT}.iam.gserviceaccount.com"
+if ! gcloud iam service-accounts describe "$RUNTIME_SERVICE_ACCOUNT" \
+  --project "$PROJECT" >/dev/null 2>&1; then
+  gcloud iam service-accounts create "$RUNTIME_SERVICE_ACCOUNT_NAME" \
+    --display-name="AHS map Cloud Run runtime" \
+    --project "$PROJECT"
 fi
 
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
-  --project "$PROJECT"
+grant_secret_access() {
+  local secret_name="$1"
+  local output
+
+  for attempt in 1 2 3 4 5; do
+    if output="$(gcloud secrets add-iam-policy-binding "$secret_name" \
+      --member="serviceAccount:${RUNTIME_SERVICE_ACCOUNT}" \
+      --role="roles/secretmanager.secretAccessor" \
+      --project "$PROJECT" --quiet 2>&1)"; then
+      printf '%s\n' "$output"
+      return 0
+    fi
+
+    if [[ "$output" != *"Service account ${RUNTIME_SERVICE_ACCOUNT} does not exist."* ]] ||
+      (( attempt == 5 )); then
+      printf '%s\n' "$output" >&2
+      return 1
+    fi
+
+    echo "Waiting for the new service account to propagate before retrying secret access binding..." >&2
+    sleep "$((attempt * 2))"
+  done
+}
+
+grant_secret_access SERVER_PLACES_KEY_PROD
+grant_secret_access BROWSER_MAP_KEY_PROD
+
+DEPLOY_ARGS=()
+if [[ -n "${GOOGLE_MAPS_MAP_ID:-}" ]]; then
+  DEPLOY_ARGS+=(--update-env-vars "GOOGLE_MAPS_MAP_ID=${GOOGLE_MAPS_MAP_ID}")
+fi
 
 gcloud run deploy "$SERVICE" \
   --source "$ROOT_DIR/web" \
   --region "$REGION" \
   --project "$PROJECT" \
   --allow-unauthenticated \
-  --update-env-vars "$ENV_VARS"
+  --service-account "$RUNTIME_SERVICE_ACCOUNT" \
+  --remove-env-vars "GOOGLE_GEOCODING_API_KEY,GOOGLE_MAPS_BROWSER_KEY" \
+  --update-secrets "GOOGLE_GEOCODING_API_KEY=SERVER_PLACES_KEY_PROD:latest,GOOGLE_MAPS_BROWSER_KEY=BROWSER_MAP_KEY_PROD:latest" \
+  "${DEPLOY_ARGS[@]}"

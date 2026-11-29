@@ -35,10 +35,10 @@ if [[ -z "${GOOGLE_MAPS_BROWSER_KEY:-}" ]]; then
 fi
 
 export OTEL_SERVICE_NAME="${OTEL_SERVICE_NAME:-restaurants-web}"
+if [[ -z "${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}" && -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
+  export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT="http://localhost:8081/ingest/otlp/v1/logs"
+fi
 if [[ -n "${SEQ_API_KEY:-}" ]]; then
-  if [[ -z "${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}" && -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
-    export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT="http://localhost:5341/ingest/otlp/v1/logs"
-  fi
   export OTEL_EXPORTER_OTLP_HEADERS="${OTEL_EXPORTER_OTLP_HEADERS:-X-Seq-ApiKey=${SEQ_API_KEY}}"
 fi
 

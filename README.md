@@ -145,15 +145,16 @@ API key before starting the app:
 
 ```sh
 export SEQ_API_KEY=...
-# Optional overrides; run-web.sh defaults to local Seq and restaurants-web.
-# export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://localhost:5341/ingest/otlp/v1/logs
+# Optional overrides; run-web.sh defaults to local Seq on port 8081.
+# export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://localhost:8081/ingest/otlp/v1/logs
 # export OTEL_SERVICE_NAME=restaurants-web
 ./run-web.sh
 ```
 
 When `SEQ_API_KEY` is set, `run-web.sh` configures the OTLP header and defaults to
-local Seq. Set `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` to use a remote Seq server; you can
-also set `OTEL_EXPORTER_OTLP_HEADERS` directly. The app forwards browser-side Places
+local Seq on port 8081. Without `SEQ_API_KEY`, it sends unauthenticated OTLP logs.
+Set `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` to use another Seq server; you can also set
+`OTEL_EXPORTER_OTLP_HEADERS` directly. The app forwards browser-side Places
 events through `/api/client-logs`; Seq credentials stay server-side. Without an OTLP
 endpoint, structured logs remain available in the server console.
 
@@ -180,12 +181,14 @@ orange = violation, green = none, grey = no inspection data yet.
 
 ## Deploy the map web app to Cloud Run
 
-Run `./deploy-web.sh` from the repository. It uses `GOOGLE_MAPS_BROWSER_KEY` from the current
-environment, or loads it from `~/.zshrc` with zsh if it is not already set. It deploys the
-public `ahs-map` service to `northamerica-northeast2` using the active `gcloud` project,
-enabling the required Cloud Run and build APIs. Set `PROJECT`, `REGION`, or `SERVICE` to
-override those defaults. Set `GOOGLE_MAPS_MAP_ID` optionally to use a Maps Map ID. Set
-`GOOGLE_GEOCODING_API_KEY` when deploying to enable the Google Places “More info” popup.
+First create `SERVER_PLACES_KEY_PROD` and `BROWSER_MAP_KEY_PROD` in Secret Manager with
+`./scripts/create-prod-secrets.sh SERVER_KEY_RESOURCE_ID BROWSER_KEY_RESOURCE_ID`. Then run
+`./deploy-web.sh` from a shell where `RESTAURANT_PROJECT_ID` is exported. The script deploys the
+public `ahs-map` service to `northamerica-northeast2`, sets that project as the active `gcloud`
+project, and maps the secrets to `GOOGLE_GEOCODING_API_KEY` and `GOOGLE_MAPS_BROWSER_KEY` at
+runtime. It creates a dedicated `ahs-map-runtime` service account and grants it access to those
+two secrets. Set `REGION` or `SERVICE` to override the defaults. Set `GOOGLE_MAPS_MAP_ID`
+optionally to use a Maps Map ID.
 
 The script snapshots `AHS_DB` (or the repository's `ahs.db`) into the ignored `web/ahs.db`
 before deploying, so it can safely snapshot a database that uses WAL. Restrict the browser

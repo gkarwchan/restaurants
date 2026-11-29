@@ -107,7 +107,14 @@ class WebPlacesTests(unittest.TestCase):
             403,
             "Forbidden",
             Message(),
-            BytesIO(b'{"error":{"message":"Places API (New) is disabled"}}'),
+            BytesIO(
+                b'{"error":{"message":"Permission denied on the service.",'
+                b'"status":"PERMISSION_DENIED","details":[{"'
+                b'@type":"type.googleapis.com/google.rpc.ErrorInfo",'
+                b'"reason":"API_KEY_IP_ADDRESS_BLOCKED","domain":"googleapis.com",'
+                b'"metadata":{"service":"places.googleapis.com",'
+                b'"consumer":"projects/123"}}]}}'
+            ),
         )
         with (
             patch.object(web_app, "PLACES_KEY", "test-key"),
@@ -120,10 +127,13 @@ class WebPlacesTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 502)
         self.assertEqual(
             raised.exception.detail,
-            "Google Places returned HTTP 403: Places API (New) is disabled",
+            "Google Places returned HTTP 403: Permission denied on the service.",
         )
         self.assertIn("Google Places request failed", logs.output[0])
         self.assertNotIn("test-key", logs.output[0])
+        self.assertIn("API_KEY_IP_ADDRESS_BLOCKED", logs.output[0])
+        self.assertIn("places.googleapis.com", logs.output[0])
+        self.assertIn("PERMISSION_DENIED", logs.output[0])
 
     def test_browser_client_logs_are_forwarded_to_structured_server_logger(self):
         entry = web_app.ClientLog(

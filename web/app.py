@@ -173,6 +173,29 @@ def place_id_for_facility(con, facility_id):
     return row["place_id"]
 
 
+def google_error_diagnostics(error):
+    details = error.get("details")
+    if not isinstance(details, list):
+        return [], [], []
+
+    reasons = []
+    services = []
+    consumers = []
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        reason = detail.get("reason")
+        if isinstance(reason, str):
+            reasons.append(reason)
+        metadata = detail.get("metadata")
+        if isinstance(metadata, dict):
+            for key, values in (("service", services), ("consumer", consumers)):
+                value = metadata.get(key)
+                if isinstance(value, str):
+                    values.append(value)
+    return sorted(set(reasons)), sorted(set(services)), sorted(set(consumers))
+
+
 def places_request(url, field_mask=None):
     if not PLACES_KEY:
         logger.error(
@@ -189,12 +212,16 @@ def places_request(url, field_mask=None):
             logger.info("Google Places request succeeded", service="places.googleapis.com")
             return result
     except urllib.error.HTTPError as exc:
-        message = None
+        google_error = {}
         try:
-            error = json.loads(exc.read()).get("error", {})
-            message = error.get("message") if isinstance(error, dict) else None
+            payload = json.loads(exc.read())
+            error = payload.get("error", {}) if isinstance(payload, dict) else {}
+            google_error = error if isinstance(error, dict) else {}
         except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, OSError):
             pass
+        message = google_error.get("message")
+        google_status = google_error.get("status")
+        reasons, services, consumers = google_error_diagnostics(google_error)
         detail = f"Google Places returned HTTP {exc.code}"
         if isinstance(message, str) and message:
             detail += f": {message}"
@@ -202,6 +229,10 @@ def places_request(url, field_mask=None):
             "Google Places request failed",
             status_code=exc.code,
             google_message=message,
+            google_status=google_status,
+            google_reasons=reasons,
+            google_services=services,
+            google_consumers=consumers,
         )
         raise HTTPException(502, detail) from exc
     except urllib.error.URLError as exc:
