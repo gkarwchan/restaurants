@@ -382,5 +382,76 @@ function renderViolation(v) {
     </div>`;
 }
 
+function initChat() {
+  const history = [];
+  const messages = $("chat-messages");
+  const input = $("chat-input");
+  const form = $("chat-form");
+  const send = $("chat-send");
+
+  const addMessage = (role, content, isError = false) => {
+    const message = document.createElement("div");
+    message.className = `chat-message ${role}${isError ? " error" : ""}`;
+    message.textContent = content;
+    messages.appendChild(message);
+    messages.scrollTop = messages.scrollHeight;
+  };
+
+  addMessage(
+    "model",
+    "Ask me to find restaurants and compare their available Alberta inspection records, or ask a health-record question."
+  );
+
+  $("chat-open").addEventListener("click", () => {
+    $("chat-panel").hidden = false;
+    $("chat-open").hidden = true;
+    input.focus();
+  });
+  $("chat-close").addEventListener("click", () => {
+    $("chat-panel").hidden = true;
+    $("chat-open").hidden = false;
+    $("chat-open").focus();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const content = input.value.trim();
+    if (!content || send.disabled) return;
+
+    input.value = "";
+    history.push({ role: "user", content });
+    while (
+      history.length > 18 ||
+      history.reduce((total, message) => total + message.content.length, 0) > 7600
+    ) {
+      history.splice(0, Math.min(2, history.length - 1));
+    }
+    addMessage("user", content);
+    send.disabled = true;
+    input.disabled = true;
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: history }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "The chat request failed.");
+      if (typeof result.reply !== "string" || !result.reply) {
+        throw new Error("The chat service returned an empty response.");
+      }
+      history.push({ role: "model", content: result.reply });
+      addMessage("model", result.reply);
+    } catch (error) {
+      history.pop();
+      addMessage("model", error.message || "Could not reach the chat service.", true);
+    } finally {
+      send.disabled = false;
+      input.disabled = false;
+      input.focus();
+    }
+  });
+}
+
 buildControls();
+initChat();
 loadGoogleMaps();

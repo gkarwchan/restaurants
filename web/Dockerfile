@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py ./
+COPY app.py chat_agent.py ./
 COPY static ./static
 COPY ahs.db ./ahs.db
 # Switch the database out of WAL mode so it can be opened read-only in a read-only folder.

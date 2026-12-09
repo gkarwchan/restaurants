@@ -135,9 +135,17 @@ python3 geocode.py --history                    # run times and counts
 # 3. Run the app
 python3 -m venv .venv && .venv/bin/pip install -r web/requirements.txt
 cd web
-GOOGLE_MAPS_BROWSER_KEY=... GOOGLE_GEOCODING_API_KEY=... ../.venv/bin/uvicorn app:app --port 8000
+GOOGLE_MAPS_BROWSER_KEY=... GOOGLE_GEOCODING_API_KEY=... GEMINI_API_KEY=... \
+  ../.venv/bin/uvicorn app:app --port 8000
 # open http://localhost:8000
 ```
+
+The map's chat assistant uses the `google-genai` SDK and Gemini Function Calling.
+`GEMINI_API_KEY` is used only by the server; restaurant discovery uses Places API (New)
+with the existing server-side `GOOGLE_GEOCODING_API_KEY` (or `GOOGLE_MAPS_API_KEY`).
+For Cloud Run, `create-prod-secrets.sh` checks the required secrets and securely prompts only for
+missing enabled versions, all in `RESTAURANT_PROJECT_ID`. The deploy script maps the New Relic
+headers secret to `OTEL_EXPORTER_OTLP_HEADERS`.
 
 The web app writes structured JSON logs to its server console. To export server logs
 and selected browser events to Seq over OTLP/HTTP, set the Seq endpoint and ingestion
@@ -181,14 +189,19 @@ orange = violation, green = none, grey = no inspection data yet.
 
 ## Deploy the map web app to Cloud Run
 
-First create `SERVER_PLACES_KEY_PROD` and `BROWSER_MAP_KEY_PROD` in Secret Manager with
-`./scripts/create-prod-secrets.sh SERVER_KEY_RESOURCE_ID BROWSER_KEY_RESOURCE_ID`. Then run
+Export `RESTAURANT_PROJECT_ID` for the project that will contain all four secrets. Run
+`./scripts/create-prod-secrets.sh`; it checks all four secrets and prompts, with hidden input, only
+for secrets that have no enabled version. Then run
 `./deploy-web.sh` from a shell where `RESTAURANT_PROJECT_ID` is exported. The script deploys the
 public `ahs-map` service to `northamerica-northeast2`, sets that project as the active `gcloud`
-project, and maps the secrets to `GOOGLE_GEOCODING_API_KEY` and `GOOGLE_MAPS_BROWSER_KEY` at
-runtime. It creates a dedicated `ahs-map-runtime` service account and grants it access to those
-two secrets. Set `REGION` or `SERVICE` to override the defaults. Set `GOOGLE_MAPS_MAP_ID`
-optionally to use a Maps Map ID.
+project, and maps `SERVER_PLACES_KEY_PROD`, `BROWSER_MAP_KEY_PROD`,
+`NEW_RELIC_OTLP_HEADERS`, and `GEMINI_API_KEY_PROD` to the corresponding server environment
+variables (`GOOGLE_GEOCODING_API_KEY`, `GOOGLE_MAPS_BROWSER_KEY`,
+`OTEL_EXPORTER_OTLP_HEADERS`, and `GEMINI_API_KEY`). It creates a dedicated `ahs-map-runtime`
+service account and grants it access to all four secrets in `RESTAURANT_PROJECT_ID`. Set
+`REGION` or `SERVICE` to override the defaults. Set `GOOGLE_MAPS_MAP_ID` optionally to use a Maps
+Map ID. To enable New Relic log export, also set `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`; the deploy
+script passes it through as a non-secret environment variable.
 
 The script snapshots `AHS_DB` (or the repository's `ahs.db`) into the ignored `web/ahs.db`
 before deploying, so it can safely snapshot a database that uses WAL. Restrict the browser

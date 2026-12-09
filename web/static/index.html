@@ -36,6 +36,21 @@
       <button id="place-dialog-close" class="close" type="button" aria-label="Close">×</button>
       <div id="place-dialog-body"></div>
     </dialog>
+    <button id="chat-open" class="chat-launch" type="button">Ask about inspections</button>
+    <section id="chat-panel" class="chat-panel" role="dialog" aria-modal="false"
+             aria-labelledby="chat-title" hidden>
+      <header class="chat-header">
+        <h2 id="chat-title">Restaurant inspection assistant</h2>
+        <button id="chat-close" class="close" type="button" aria-label="Close chat">×</button>
+      </header>
+      <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+      <form id="chat-form" class="chat-form">
+        <label class="sr-only" for="chat-input">Ask about restaurants or inspection records</label>
+        <textarea id="chat-input" rows="2" maxlength="2000"
+                  placeholder="Ask about restaurants or inspection records…" required></textarea>
+        <button id="chat-send" type="submit">Send</button>
+      </form>
+    </section>
   </main>
 
   <script src="https://unpkg.com/@googlemaps/markerclusterer@2.5.3/dist/index.min.js"></script>

@@ -13,58 +13,63 @@ if [[ -z "${RESTAURANT_PROJECT_ID:-}" ]]; then
   exit 1
 fi
 
-if [[ $# -ne 2 ]]; then
-  echo "Usage: $0 SERVER_PLACES_KEY_RESOURCE_ID BROWSER_MAP_KEY_RESOURCE_ID" >&2
+if [[ $# -ne 0 ]]; then
+  echo "Usage: $0" >&2
   exit 1
 fi
 
 PROJECT="$RESTAURANT_PROJECT_ID"
-SERVER_KEY_RESOURCE="$1"
-BROWSER_KEY_RESOURCE="$2"
 
 gcloud services enable secretmanager.googleapis.com \
   --project="$PROJECT" --quiet
 
-if ! SERVER_PLACES_KEY="$(gcloud services api-keys get-key-string "$SERVER_KEY_RESOURCE" \
-  --project="$PROJECT" --format='value(keyString)')"; then
-  echo "Could not retrieve the production Places key string." >&2
-  exit 1
-fi
-
-if [[ -z "$SERVER_PLACES_KEY" ]]; then
-  echo "No key string returned for the production Places key resource." >&2
-  exit 1
-fi
-
-if ! BROWSER_MAP_KEY="$(gcloud services api-keys get-key-string "$BROWSER_KEY_RESOURCE" \
-  --project="$PROJECT" --format='value(keyString)')"; then
-  echo "Could not retrieve the browser Maps key string." >&2
-  exit 1
-fi
-
-if [[ -z "$BROWSER_MAP_KEY" ]]; then
-  echo "No key string returned for the browser Maps key resource." >&2
-  exit 1
-fi
-
-ensure_secret() {
+ensure_secret_value() {
   local secret_name="$1"
-  if ! gcloud secrets describe "$secret_name" --project="$PROJECT" >/dev/null 2>&1; then
+  local prompt="$2"
+  local enabled_version
+  local secret_value
+
+  if ! gcloud secrets describe "$secret_name" \
+    --project="$PROJECT" >/dev/null 2>&1; then
     gcloud secrets create "$secret_name" \
       --replication-policy=automatic \
       --project="$PROJECT"
   fi
+
+  enabled_version="$(gcloud secrets versions list "$secret_name" \
+    --filter="state=ENABLED" \
+    --limit=1 \
+    --format='value(name)' \
+    --project="$PROJECT")"
+  if [[ -n "$enabled_version" ]]; then
+    echo "$secret_name already has an enabled version in $PROJECT; leaving it unchanged."
+    return
+  fi
+
+  if ! IFS= read -r -s -p "$prompt (input hidden): " secret_value; then
+    printf '\n' >&2
+    echo "Could not read the value for $secret_name." >&2
+    exit 1
+  fi
+  printf '\n'
+  if [[ -z "$secret_value" ]]; then
+    echo "The value for $secret_name cannot be empty." >&2
+    exit 1
+  fi
+  printf '%s' "$secret_value" |
+    gcloud secrets versions add "$secret_name" \
+      --data-file=- --project="$PROJECT"
+  unset secret_value
+  echo "Added a version for $secret_name in $PROJECT."
 }
 
-ensure_secret SERVER_PLACES_KEY_PROD
-printf '%s' "$SERVER_PLACES_KEY" |
-  gcloud secrets versions add SERVER_PLACES_KEY_PROD \
-    --data-file=- --project="$PROJECT"
+ensure_secret_value \
+  BROWSER_MAP_KEY_PROD "Browser Google Maps API key"
+ensure_secret_value \
+  NEW_RELIC_OTLP_HEADERS "New Relic OTLP headers"
+ensure_secret_value \
+  SERVER_PLACES_KEY_PROD "Server-side Google Places API key"
+ensure_secret_value \
+  GEMINI_API_KEY_PROD "Gemini API key"
 
-ensure_secret BROWSER_MAP_KEY_PROD
-printf '%s' "$BROWSER_MAP_KEY" |
-  gcloud secrets versions add BROWSER_MAP_KEY_PROD \
-    --data-file=- --project="$PROJECT"
-unset SERVER_PLACES_KEY BROWSER_MAP_KEY
-
-echo "Secret versions added in project $PROJECT."
+echo "Secret checks completed for $PROJECT."

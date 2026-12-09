@@ -28,13 +28,21 @@ from opentelemetry import _logs
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+if __package__:
+    from .chat_agent import ChatServiceError, generate_chat_reply
+else:
+    from chat_agent import ChatServiceError, generate_chat_reply
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("AHS_DB", str(HERE.parent / "ahs.db"))
 MAPS_KEY = os.environ.get("GOOGLE_MAPS_BROWSER_KEY", "")
 MAP_ID = os.environ.get("GOOGLE_MAPS_MAP_ID", "DEMO_MAP_ID")  # DEMO_MAP_ID is fine for development
-PLACES_KEY = os.environ.get("GOOGLE_GEOCODING_API_KEY", "")
+PLACES_KEY = os.environ.get("GOOGLE_MAPS_API_KEY") or os.environ.get(
+    "GOOGLE_GEOCODING_API_KEY", ""
+)
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 PLACES_BASE_URL = "https://places.googleapis.com/v1"
 
 
@@ -146,6 +154,23 @@ class ClientLog(BaseModel):
     facility_id: str = Field(min_length=1, max_length=128)
     status: Optional[int] = Field(default=None, ge=100, le=599)
     message: Optional[str] = Field(default=None, max_length=500)
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "model"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessage] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_conversation(self):
+        if self.messages[-1].role != "user":
+            raise ValueError("The last chat message must be from the user")
+        if sum(len(message.content) for message in self.messages) > 8000:
+            raise ValueError("Chat history is too long")
+        return self
 
 
 def connect():
@@ -263,6 +288,20 @@ def client_log(entry: ClientLog):
         client_message=entry.message,
     )
     return Response(status_code=204)
+
+
+@app.post("/api/chat")
+def chat(request: ChatRequest):
+    try:
+        reply = generate_chat_reply(
+            messages=[message.model_dump() for message in request.messages],
+            gemini_api_key=GEMINI_KEY,
+            places_api_key=PLACES_KEY,
+            db_path=DB_PATH,
+        )
+    except ChatServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    return {"reply": reply}
 
 
 # Fields for /api/facilities, sent as compact arrays (25k facilities).

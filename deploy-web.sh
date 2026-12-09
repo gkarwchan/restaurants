@@ -26,6 +26,11 @@ For deployment without a custom domain, omit DOMAIN and BASE_DOMAIN.
 Required secrets in Secret Manager:
   SERVER_PLACES_KEY_PROD
   BROWSER_MAP_KEY_PROD
+  NEW_RELIC_OTLP_HEADERS
+  GEMINI_API_KEY_PROD
+
+Optional environment:
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT  New Relic OTLP logs endpoint
 
 Options:
   --verify-only  Skip build/deploy/mapping creation and only wait for the
@@ -152,10 +157,19 @@ PY
 
   grant_secret_access SERVER_PLACES_KEY_PROD
   grant_secret_access BROWSER_MAP_KEY_PROD
+  grant_secret_access NEW_RELIC_OTLP_HEADERS
+  grant_secret_access GEMINI_API_KEY_PROD
 
   DEPLOY_ARGS=()
+  DEPLOY_ENV_VARS=()
   if [[ -n "${GOOGLE_MAPS_MAP_ID:-}" ]]; then
-    DEPLOY_ARGS+=(--update-env-vars "GOOGLE_MAPS_MAP_ID=${GOOGLE_MAPS_MAP_ID}")
+    DEPLOY_ENV_VARS+=("GOOGLE_MAPS_MAP_ID=${GOOGLE_MAPS_MAP_ID}")
+  fi
+  if [[ -n "${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}" ]]; then
+    DEPLOY_ENV_VARS+=("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT}")
+  fi
+  if (( ${#DEPLOY_ENV_VARS[@]} )); then
+    DEPLOY_ARGS+=(--update-env-vars "$(IFS=,; echo "${DEPLOY_ENV_VARS[*]}")")
   fi
 
   gcloud run deploy "$SERVICE" \
@@ -169,8 +183,8 @@ PY
     --cpu 1 \
     --memory 512Mi \
     --concurrency 8 \
-    --remove-env-vars "GOOGLE_GEOCODING_API_KEY,GOOGLE_MAPS_BROWSER_KEY" \
-    --update-secrets "GOOGLE_GEOCODING_API_KEY=SERVER_PLACES_KEY_PROD:latest,GOOGLE_MAPS_BROWSER_KEY=BROWSER_MAP_KEY_PROD:latest" \
+    --remove-env-vars "GOOGLE_GEOCODING_API_KEY,GOOGLE_MAPS_BROWSER_KEY,GEMINI_API_KEY,OTEL_EXPORTER_OTLP_HEADERS" \
+    --update-secrets "GOOGLE_GEOCODING_API_KEY=SERVER_PLACES_KEY_PROD:latest,GOOGLE_MAPS_BROWSER_KEY=BROWSER_MAP_KEY_PROD:latest,OTEL_EXPORTER_OTLP_HEADERS=NEW_RELIC_OTLP_HEADERS:latest,GEMINI_API_KEY=GEMINI_API_KEY_PROD:latest" \
     "${DEPLOY_ARGS[@]}"
 
   if [[ -n "$DOMAIN" ]]; then
