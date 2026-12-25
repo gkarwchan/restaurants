@@ -141,7 +141,9 @@ GOOGLE_MAPS_BROWSER_KEY=... GOOGLE_GEOCODING_API_KEY=... GEMINI_API_KEY=... \
 ```
 
 The map's chat assistant uses the `google-genai` SDK and Gemini Function Calling.
-`GEMINI_API_KEY` is used only by the server; restaurant discovery uses Places API (New)
+Set `GEMINI_API_KEY` to a Gemini API key before starting the local server (for example,
+`export GEMINI_API_KEY=...` before running `./run-web.sh`). The key is used only by the
+server; restaurant discovery uses Places API (New)
 with the existing server-side `GOOGLE_GEOCODING_API_KEY` (or `GOOGLE_MAPS_API_KEY`).
 For Cloud Run, `create-prod-secrets.sh` checks the required secrets and securely prompts only for
 missing enabled versions, all in `RESTAURANT_PROJECT_ID`. The deploy script maps the New Relic

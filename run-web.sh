@@ -33,6 +33,9 @@ fi
 if [[ -z "${GOOGLE_MAPS_BROWSER_KEY:-}" ]]; then
   echo "Warning: GOOGLE_MAPS_BROWSER_KEY is unset; the map will show a setup notice." >&2
 fi
+if [[ -z "${GEMINI_API_KEY:-}" ]]; then
+  echo "Warning: GEMINI_API_KEY is unset; chat requests will fail with 'Gemini chat is not configured'." >&2
+fi
 
 export OTEL_SERVICE_NAME="${OTEL_SERVICE_NAME:-restaurants-web}"
 if [[ -z "${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}" && -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
