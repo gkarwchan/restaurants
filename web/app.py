@@ -59,6 +59,9 @@ def otel_log_processor(otel_logger):
         if otel_logger:
             event = str(event_dict.get("event", method_name))
             level = method_name.lower()
+            if level == "exception":
+                level = "error"
+                event_dict["level"] = level
             excluded = {"event", "level", "timestamp"}
             attributes = {
                 key: value for key, value in event_dict.items()
@@ -143,6 +146,34 @@ async def lifespan(_app):
 app = FastAPI(title="AHS Inspections Map", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+@app.middleware("http")
+async def log_request_errors(request, call_next):
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception(
+            "Unhandled application error",
+            http_method=request.method,
+            http_path=request.url.path,
+        )
+        raise
+
+    if response.status_code >= 500:
+        log = logger.error
+    elif response.status_code >= 400:
+        log = logger.warning
+    else:
+        return response
+
+    log(
+        "Application request returned an error",
+        http_method=request.method,
+        http_path=request.url.path,
+        status_code=response.status_code,
+    )
+    return response
 
 
 class ClientLog(BaseModel):
@@ -298,8 +329,14 @@ def chat(request: ChatRequest):
             gemini_api_key=GEMINI_KEY,
             places_api_key=PLACES_KEY,
             db_path=DB_PATH,
+            app_logger=logger,
         )
     except ChatServiceError as exc:
+        logger.exception(
+            "Chat request failed",
+            status_code=exc.status_code,
+            error=str(exc),
+        )
         raise HTTPException(exc.status_code, str(exc)) from exc
     return {"reply": reply}
 

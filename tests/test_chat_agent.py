@@ -128,7 +128,57 @@ class ChatAgentTests(unittest.TestCase):
             ["Storage", "Sanitation"],
         )
 
-    def test_tool_declarations_keep_search_and_health_queries_separate(self):
+    def test_readonly_sql_query_aggregates_violation_rows(self):
+        result = chat_agent.query_inspection_database(
+            """
+            SELECT f.name, COUNT(v.id) AS violation_count
+            FROM facilities f
+            LEFT JOIN inspections i ON i.facility_id = f.id
+            LEFT JOIN violations v ON v.inspection_id = i.id
+            WHERE f.city = ?
+            GROUP BY f.id, f.name
+            ORDER BY violation_count DESC
+            """,
+            ["Calgary"],
+            str(self.db_path),
+        )
+
+        self.assertEqual(
+            result["rows"],
+            [
+                {"name": "Cafe One", "violation_count": 2},
+                {"name": "Cafe Two", "violation_count": 0},
+            ],
+        )
+        self.assertFalse(result["truncated"])
+
+    def test_readonly_sql_rejects_writes_and_unapproved_tables(self):
+        write_result = chat_agent.query_inspection_database(
+            "UPDATE facilities SET name = ? WHERE id = ?",
+            ["Changed", "f1"],
+            str(self.db_path),
+        )
+        schema_result = chat_agent.query_inspection_database(
+            "SELECT name FROM sqlite_master",
+            [],
+            str(self.db_path),
+        )
+        raw_data_result = chat_agent.query_inspection_database(
+            "SELECT raw_json FROM facilities",
+            [],
+            str(self.db_path),
+        )
+
+        self.assertIn("error", write_result)
+        self.assertIn("error", schema_result)
+        self.assertIn("error", raw_data_result)
+        with sqlite3.connect(self.db_path) as db:
+            self.assertEqual(
+                db.execute("SELECT name FROM facilities WHERE id = 'f1'").fetchone(),
+                ("Cafe One",),
+            )
+
+    def test_tool_declarations_include_readonly_database_query(self):
         declarations = chat_agent._function_declarations()
 
         self.assertEqual(
@@ -136,7 +186,7 @@ class ChatAgentTests(unittest.TestCase):
             [
                 "search_google_places",
                 "get_health_inspections",
-                "search_health_inspections",
+                "query_inspection_database",
             ],
         )
 
@@ -203,6 +253,74 @@ class ChatAgentTests(unittest.TestCase):
             client.models.generate_content.call_args_list[0].kwargs["model"],
             "gemini-3.5-flash-lite",
         )
+        self.assertIn(
+            "violations(",
+            client.models.generate_content.call_args_list[0]
+            .kwargs["config"].system_instruction,
+        )
+        self.assertEqual(
+            client.models.generate_content.call_args_list[1]
+            .kwargs["contents"][-1].role,
+            "user",
+        )
+        self.assertEqual(
+            client.models.generate_content.call_args_list[2]
+            .kwargs["contents"][-1].role,
+            "user",
+        )
+
+    def test_generated_sql_tool_executes_and_returns_results_to_gemini(self):
+        responses = [
+            SimpleNamespace(
+                candidates=[SimpleNamespace(content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_function_call(
+                        name="query_inspection_database",
+                        args={
+                            "sql": """
+                                SELECT f.name, COUNT(v.id) AS violation_count
+                                FROM facilities f
+                                LEFT JOIN inspections i ON i.facility_id = f.id
+                                LEFT JOIN violations v ON v.inspection_id = i.id
+                                WHERE f.city = ?
+                                GROUP BY f.id, f.name
+                                ORDER BY violation_count DESC
+                                LIMIT 1
+                            """,
+                            "parameters": ["Calgary"],
+                        },
+                    )],
+                ))],
+                text=None,
+            ),
+            SimpleNamespace(
+                candidates=[SimpleNamespace(content=types.Content(
+                    role="model",
+                    parts=[types.Part(text="Cafe One has the most recorded violations.")],
+                ))],
+                text="Cafe One has the most recorded violations.",
+            ),
+        ]
+        client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=Mock(side_effect=responses))
+        )
+        with patch.object(chat_agent.genai, "Client", return_value=client):
+            reply = chat_agent.generate_chat_reply(
+                [{"role": "user", "content": "Which Calgary cafe has most violations?"}],
+                "gemini-key",
+                "places-key",
+                str(self.db_path),
+            )
+
+        self.assertEqual(reply, "Cafe One has the most recorded violations.")
+        tool_result = (
+            client.models.generate_content.call_args_list[1]
+            .kwargs["contents"][-1].parts[0].function_response.response
+        )
+        self.assertEqual(
+            tool_result["result"]["rows"],
+            [{"name": "Cafe One", "violation_count": 2}],
+        )
 
     def test_chat_endpoint_passes_bounded_messages_to_agent(self):
         with (
@@ -224,6 +342,95 @@ class ChatAgentTests(unittest.TestCase):
             gemini_api_key="test-gemini-key",
             places_api_key="test-places-key",
             db_path=str(self.db_path),
+            app_logger=web_app.logger,
+        )
+
+    def test_chat_service_failure_is_logged(self):
+        with (
+            patch.object(web_app, "GEMINI_KEY", "test-gemini-key"),
+            patch.object(web_app, "PLACES_KEY", "test-places-key"),
+            patch.object(web_app, "DB_PATH", str(self.db_path)),
+            patch.object(
+                web_app,
+                "generate_chat_reply",
+                side_effect=chat_agent.ChatServiceError(
+                    502, "Gemini could not complete the chat request"
+                ),
+            ),
+            patch.object(web_app.logger, "exception") as log_exception,
+            patch.object(web_app.logger, "error") as log_error,
+            TestClient(web_app.app) as client,
+        ):
+            response = client.post(
+                "/api/chat",
+                json={"messages": [{"role": "user", "content": "Find a cafe"}]},
+            )
+
+        self.assertEqual(response.status_code, 502)
+        log_exception.assert_called_once_with(
+            "Chat request failed",
+            status_code=502,
+            error="Gemini could not complete the chat request",
+        )
+        log_error.assert_called_once_with(
+            "Application request returned an error",
+            http_method="POST",
+            http_path="/api/chat",
+            status_code=502,
+        )
+
+    def test_exception_logs_are_exported_with_error_severity(self):
+        emitted = {}
+        otel_logger = SimpleNamespace(emit=lambda **record: emitted.update(record))
+        event = {"event": "Chat request failed", "level": "exception"}
+
+        web_app.otel_log_processor(otel_logger)(None, "exception", event)
+
+        self.assertEqual(event["level"], "error")
+        self.assertEqual(emitted["severity_text"], "ERROR")
+        self.assertEqual(
+            emitted["severity_number"],
+            web_app._logs.SeverityNumber.ERROR,
+        )
+
+    def test_unhandled_request_exception_is_logged(self):
+        with (
+            patch.object(web_app, "GEMINI_KEY", "test-gemini-key"),
+            patch.object(web_app, "PLACES_KEY", "test-places-key"),
+            patch.object(web_app, "DB_PATH", str(self.db_path)),
+            patch.object(
+                web_app,
+                "generate_chat_reply",
+                side_effect=RuntimeError("unexpected failure"),
+            ),
+            patch.object(web_app.logger, "exception") as log_exception,
+            TestClient(web_app.app, raise_server_exceptions=False) as client,
+        ):
+            response = client.post(
+                "/api/chat",
+                json={"messages": [{"role": "user", "content": "Find a cafe"}]},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        log_exception.assert_called_once_with(
+            "Unhandled application error",
+            http_method="POST",
+            http_path="/api/chat",
+        )
+
+    def test_http_client_errors_are_logged(self):
+        with (
+            patch.object(web_app.logger, "warning") as log_warning,
+            TestClient(web_app.app) as client,
+        ):
+            response = client.get("/missing")
+
+        self.assertEqual(response.status_code, 404)
+        log_warning.assert_called_once_with(
+            "Application request returned an error",
+            http_method="GET",
+            http_path="/missing",
+            status_code=404,
         )
 
 
