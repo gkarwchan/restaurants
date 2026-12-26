@@ -124,21 +124,36 @@ also works for testing):
 python3 geocode_local.py --dry-run
 python3 geocode_local.py
 
-# 2. Geocode remaining addresses (Google bills per request; local results are retained)
+# 2. Set the server-side key used by Google Places
 export GOOGLE_GEOCODING_API_KEY=...
+
+# 3. Fill still-unmapped addresses from saved Google Place IDs
+python3 geocode_places.py --dry-run
+python3 geocode_places.py
+python3 geocode_places.py --history
+
+# 4. Geocode addresses still remaining (Google bills per request; prior results are retained)
 python3 geocode.py --dry-run                    # preview this batch
 python3 geocode.py --postal-prefix T2G --dry-run # preview only T2G
 python3 geocode.py --postal-prefix T2G          # geocode only T2G
 python3 geocode.py                              # next pending batch
 python3 geocode.py --history                    # run times and counts
 
-# 3. Run the app
+# 5. Run the app
 python3 -m venv .venv && .venv/bin/pip install -r web/requirements.txt
 cd web
 GOOGLE_MAPS_BROWSER_KEY=... GOOGLE_GEOCODING_API_KEY=... GEMINI_API_KEY=... \
   ../.venv/bin/uvicorn app:app --port 8000
 # open http://localhost:8000
 ```
+
+`geocode_places.py` requests `formattedAddress` and `location` for each distinct saved Place ID
+needed by an address without successful coordinates. It skips addresses associated with conflicting
+Place IDs and never overwrites a successful geocode. Its separate local ledger reserves every API attempt,
+including retries, and caps this script at 9,900 requests in any rolling 31-day window. This
+database-local cap cannot account for Places API usage from other scripts, machines, or clients,
+and Google billing/free usage depends on the applicable API SKU and project; it cannot guarantee
+that total project usage will remain free.
 
 The map's chat assistant uses the `google-genai` SDK and Gemini Function Calling.
 Set `GEMINI_API_KEY` to a Gemini API key before starting the local server (for example,

@@ -3,6 +3,7 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from geocode import ensure_schema, pending_addresses, seed_usage_baseline
@@ -211,8 +212,8 @@ class LocalGeocodeTests(unittest.TestCase):
         db.execute("""
             INSERT INTO geocodes
                 (address, lat, lng, status, geocoded_at, source)
-            VALUES ('google_recent', 53, -113, 'OK', '2026-11-23T00:00:00+00:00', 'google')
-        """)
+            VALUES ('google_recent', 53, -113, 'OK', ?, 'google')
+        """, ((datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds"),))
         db.commit()
 
         self.assertEqual(set(pending_addresses(db, 30)), {"missing", "legacy"})
